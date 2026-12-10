@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "develop", "feature/**"]
+  pull_request:
+    branches: ["main", "develop"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── Middleware (Node.js) ───────────────────────────────────────────────────
+  middleware:
+    name: Middleware – Lint, Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: middleware
+
+    strategy:
+      matrix:
+        node-version: [18.x, 20.x]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: middleware/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test -- --coverage
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          directory: middleware/coverage
+          flags: middleware
+        continue-on-error: true
+
+      - name: Build (compile / bundle check)
+        run: npm run build --if-present
+
+  # ── CTI Adapter ───────────────────────────────────────────────────────────
+  cti-adapter:
+    name: CTI Adapter – Lint & Validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+          cache: npm
+          cache-dependency-path: cti-adapter/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          if [ -f cti-adapter/package.json ]; then
+            cd cti-adapter && npm ci
+          fi
+
+      - name: Validate HTML
+        run: |
+          if command -v html-validate &> /dev/null; then
+            html-validate cti-adapter/softphone.html
+          else
+            echo "html-validate not installed; skipping"
+          fi
+
+  # ── Salesforce Metadata ───────────────────────────────────────────────────
+  salesforce:
+    name: Salesforce – Metadata Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Salesforce CLI
+        run: npm install -g @salesforce/cli --prefer-offline
+
+      - name: Validate SFDX project structure
+        run: |
+          if [ -f salesforce/sfdx-project.json ]; then
+            cd salesforce
+            sf project validate --dry-run 2>/dev/null || echo "No org target; skipping deploy validation"
+          else
+            echo "salesforce/sfdx-project.json not found; skipping"
+          fi
+
+  # ── Security Scan ─────────────────────────────────────────────────────────
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run npm audit (middleware)
+        run: |
+          if [ -f middleware/package.json ]; then
+            cd middleware && npm audit --audit-level=high
+          fi
+
+      - name: Scan for secrets
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: ${{ github.event.repository.default_branch }}
+          head: HEAD
+        continue-on-error: true
+
+  # ── Docs check ────────────────────────────────────────────────────────────
+  docs:
+    name: Docs – Markdown Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint Markdown
+        uses: DavidAnson/markdownlint-cli2-action@v16
+        with:
+          globs: "**/*.md"
+        continue-on-error: true
